@@ -1,175 +1,107 @@
-# Sybase -> Oracle Migrator
+# DBeaver credentials – Java local harness
 
-Outil Java 17 / Maven pour migrer de gros volumes Sybase ASE vers Oracle par plages
-de la première colonne (clé d'ID).
+## Important : lire avant utilisation
 
-## Principe
+Ce dossier contient une classe Java autonome qui implémente **un format candidat** :
+`[IV de 8 octets][chiffrement DES-CBC avec padding PKCS5]`.
 
-- Connexion JDBC Sybase et Oracle.
-- Lecture automatique des métadonnées des deux tables.
-- Comparaison des colonnes et types.
-- Première colonne utilisée comme clé de découpage.
-- Lecture Sybase par plages `ID > last AND ID <= upper`.
-- INSERT Oracle avec `PreparedStatement` et `executeBatch()`.
-- Commit tous les `batch-size` lignes.
-- Sauvegarde de progression dans `state/`.
-- Mode `CHECK` pour valider les mappings avant migration.
-- Mode `MIGRATE` pour exécuter la migration.
-- Journal CSV des erreurs.
+Elle ne prétend **pas** être compatible automatiquement avec tous les fichiers
+`credentials-config.json`, ni avec tous les modes de sécurité de DBeaver 26.0.5.
 
-Le projet est volontairement générique : pour ajouter une table, on ajoute une ligne
-dans `tables.csv`. Les colonnes sont découvertes par JDBC. Une correspondance manuelle
-peut être ajoutée dans `column-mappings.csv` si les noms ne correspondent pas.
+La documentation DBeaver indique que le fichier de credentials du projet est
+chiffré avec DES dans le mécanisme standard, mais un mot de passe de projet ou
+un fournisseur de stockage sécurisé peut changer le mécanisme. La structure
+binaire/enveloppe exacte doit être vérifiée pour la version et le provider concernés.
 
-## Pré-requis
+**Correction importante :** ne pas utiliser la classe AES/IV 16 octets proposée
+précédemment. Cette hypothèse n'était pas vérifiée pour ton fichier.
 
-- Java 17+
-- Maven 3.9+
-- Driver Oracle JDBC `ojdbc11`.
-- Driver Sybase ASE jConnect (`jconn4.jar`).
+## Fichiers
 
-Le driver Sybase jConnect n'est pas inclus dans le projet. Placez le JAR fourni par
-votre installation Sybase dans `lib/jconn4.jar`, puis lancez Maven avec l'installation
-locale décrite ci-dessous, ou configurez votre propre repository interne.
+- `DBeaverCredentialsDecrypt.java` : code Java, sans bibliothèque tierce.
+- `README.md` : ce guide.
 
-## Exemple de table fourni
+## Prérequis
 
-`CDX_ADM_LOG_EXTRACT_DOC` d'après le DDL fourni :
+- JDK 17 ou plus récent (JDK 8 peut nécessiter de remplacer `Path.of` et `HexFormat`).
+- Accès autorisé au fichier `credentials-config.json`.
+- La clé DES exacte et le format d'enveloppe correspondant à l'installation DBeaver.
 
-Sybase:
-- IdLog numeric(18,0) identity
-- IdDocument int
-- IdCanalDiffusion varchar(40)
-- login varchar(12)
-- DateExtraction datetime
-- IdTypeExtract tinyint
-- FormatConfigVersion varchar(16)
-- IdStatut char(8)
-- IdRequest int
-- ExtractResult tinyint
-- DateResult datetime
-- Handled tinyint
-- DateHandled datetime
-- LoginHandled varchar(12)
-- histo_flag char(1)
+## Compilation
 
-Oracle:
-- IDLOG NUMBER(18,0) identity
-- IDDOCUMENT NUMBER(10,0)
-- IDCANALDIFFUSION VARCHAR2(40)
-- LOGIN VARCHAR2(12)
-- DATEEXTRACTION TIMESTAMP(6)
-- IDTYPEEXTRACT NUMBER(3,0)
-- FORMATCONFIGVERSION VARCHAR2(16)
-- IDSTATUT CHAR(8)
-- IDREQUEST NUMBER(10,0)
-- EXTRACTRESULT NUMBER(3,0)
-- DATERESULT TIMESTAMP(6)
-- HANDLED NUMBER(3,0)
-- DATEHANDLED TIMESTAMP(6)
-- LOGINHANDLED VARCHAR2(12)
-- HISTO_FLAG CHAR(1)
+Ouvrir `cmd` dans le dossier contenant le `.java` :
 
-## Configuration
-
-Éditez `src/main/resources/application.properties`.
-
-Puis `tables.csv` :
-
-```
-source_schema,source_table,target_schema,target_table,id_column,enabled
-dbo,CDX_ADM_LOG_EXTRACT_DOC,REPORTING,CDX_ADM_LOG_EXTRACT_DOC,IdLog,true
+```cmd
+javac DBeaverCredentialsDecrypt.java
 ```
 
-`id_column` est optionnel : s'il est vide, la première colonne de la table Sybase
-est utilisée.
+## Exécution
 
-### Taille des plages
+Le programme attend le chemin du fichier et une clé DES hexadécimale de 8 octets :
 
-`migration.range-size=10000`
-
-Exemple :
-- 0..10000
-- 10000..20000
-- etc.
-
-Le programme ne suppose pas que les IDs sont continus.
-
-### Batch Oracle
-
-`migration.batch-size=1000`
-
-Le programme lit jusqu'à `range-size` lignes puis envoie les INSERT Oracle par
-batch de `batch-size`.
-
-Pour des tables de 10+ millions de lignes, commencez prudemment avec :
-- range-size = 10000
-- batch-size = 1000
-
-et ajustez après mesure.
-
-## Commandes
-
-Compilation :
-
-```
-mvn clean package
+```cmd
+java DBeaverCredentialsDecrypt "C:\chemin\.dbeaver\credentials-config.json" 0011223344556677
 ```
 
-Vérification sans insertion :
+`0011223344556677` est uniquement une valeur d'exemple de format, **pas une clé DBeaver**.
+Ne l'utilise pas pour ton fichier.
 
-```
-java -jar target/sybase-oracle-migrator-1.0.0.jar CHECK
-```
+Le programme suppose que les 8 premiers octets du fichier sont le IV et que
+le reste est le texte chiffré DES-CBC. Si la structure réelle est différente,
+le déchiffrement échouera ou produira un résultat non-JSON.
 
-Migration :
+## Où trouver le fichier importé
 
-```
-java -jar target/sybase-oracle-migrator-1.0.0.jar MIGRATE
-```
+D'après la capture fournie, le projet local est :
 
-Une table particulière :
-
-```
-java -jar target/sybase-oracle-migrator-1.0.0.jar MIGRATE CDX_ADM_LOG_EXTRACT_DOC
+```text
+%APPDATA%\DBeaverData\workspace6\CDX_DB\.dbeaver\credentials-config.json
 ```
 
-## Reprise
+Vérifie le chemin réel dans l'explorateur Windows. Travaille sur une copie.
 
-La progression est enregistrée dans `state/<table>.state`.
+## À propos des 9 connexions
 
-Après un arrêt, le programme reprend à partir de la dernière borne validée.
+Les 6 connexions Sybase et les 3 connexions Oracle sont normalement référencées
+dans `data-sources.json`; les secrets correspondants se trouvent dans
+`credentials-config.json`. Le déchiffrement du conteneur ne suffit pas toujours
+à lui seul à associer chaque secret à un nom de connexion : il faut interpréter
+les références des deux fichiers.
 
-Important : le programme commit une plage uniquement après succès de tous les
-batches de cette plage. Une interruption au milieu d'une plage peut nécessiter
-un nettoyage/reprise de cette plage selon la stratégie de chargement.
+## Si le programme échoue
 
-## Attention aux clés étrangères
+Ne tente pas au hasard AES, DES, 3DES, CBC/ECB ou des clés trouvées sur Internet.
+Vérifie d'abord :
 
-La table d'exemple possède des clés étrangères vers :
-- CDX_CANALDIFFUSION
-- GDC_DOCUMENT
-- CDX_ADM_LOG_EXTRACT_TYPE
+1. L'édition DBeaver (Community, Lite, Enterprise, Ultimate).
+2. Si le projet a un mot de passe (File > Project Security).
+3. Le fournisseur configuré dans Window > Preferences > General > Security.
+4. Le code source exact de la version DBeaver correspondante et la structure
+   du fichier de credentials.
 
-Les tables parentes doivent donc être migrées avant cette table si les contraintes
-Oracle sont actives.
+Si un mot de passe de projet est utilisé, les secrets peuvent être dérivés de
+ce mot de passe. Si un master password / secure-storage provider est utilisé,
+les secrets peuvent dépendre du stockage local du système et ne pas être
+exportés dans le projet.
 
-## Identity Oracle
+## Sécurité
 
-L'ID Sybase est une colonne IDENTITY et l'Oracle est `GENERATED BY DEFAULT ... AS
-IDENTITY`. Le migrateur insère volontairement l'ID source afin de conserver les
-identifiants historiques.
+- N'envoie pas le fichier déchiffré par e-mail ou messagerie.
+- Ne colle pas les mots de passe dans un ticket ou un terminal partagé.
+- Supprime de façon sécurisée les copies temporaires après usage, selon les
+  règles de ton entreprise.
+- N'exécute ce programme que sur des identifiants que tu es autorisé à consulter.
 
-Après une migration d'une colonne identity Oracle, vérifiez que sa séquence
-interne est positionnée au-dessus du MAX(ID) avant de laisser l'application créer
-de nouvelles lignes. Le projet propose l'option `migration.sync-identity=true`;
-testez-la d'abord sur une base de recette.
+## Références
 
-## Limites / adaptations futures
+- DBeaver – Project security:
+  https://dbeaver.com/docs/dbeaver/Project-security/
+- DBeaver – Secure storage:
+  https://dbeaver.com/docs/dbeaver/Security/
+- DBeaver – Pre-configured database connections:
+  https://dbeaver.com/docs/dbeaver/Admin-Manage-Connections/
+- Outil communautaire de référence (implémentations C/PowerShell/Python):
+  https://github.com/Tatsh/dbeaver-creds
 
-- Mapping de transformations métier spécifiques.
-- CLOB/BLOB volumineux.
-- Désactivation/réactivation automatique des contraintes.
-- Parallélisation contrôlée par table/plage.
-- Reprise idempotente avec clé primaire.
-- Rapport global CSV.
+Ces références documentent le stockage et les mécanismes disponibles. Elles ne
+garantissent pas que le format candidat de cette classe correspond à ton export.

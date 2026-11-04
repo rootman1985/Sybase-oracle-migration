@@ -3,81 +3,78 @@ import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.HexFormat;
 
 /**
- * Local diagnostic/decryption harness for an authorized DBeaver credentials file.
+ * Decrypts a standard DBeaver credentials-config.json file.
  *
- * IMPORTANT:
- * This class deliberately does NOT embed a guessed DBeaver key or assume that
- * every DBeaver 26.x credentials-config.json uses the same envelope.
- * Supply the DES key and IV only after confirming them against the exact
- * DBeaver storage format/version used by the exported project.
+ * Format implemented from the public dbeaver-creds reference:
+ * AES-128-CBC, fixed DBeaver key, zero IV; discard first 16 bytes
+ * from the decrypted stream.
  *
- * Candidate format implemented here:
- *   [8-byte IV][DES-CBC ciphertext, PKCS5 padding]
- *
- * This is NOT asserted to be the actual format of the user's file.
+ * Use only for credentials you own or are authorized to recover.
  */
 public final class DBeaverCredentialsDecrypt {
+    private static final byte[] KEY = HexFormat.of().parseHex(
+        "babb4a9f774ab853c96c2d653dfe544a"
+    );
+    private static final byte[] IV = new byte[16];
+
     private DBeaverCredentialsDecrypt() {}
 
     public static void main(String[] args) {
         if (args.length != 2) {
             System.err.println("""
                 Usage:
-                  java DBeaverCredentialsDecrypt <credentials-config.json> <DES-key-hex>
+                  java DBeaverCredentialsDecrypt <credentials-config.json> <output.json>
 
-                Candidate input format:
-                  first 8 bytes = IV; remaining bytes = DES-CBC ciphertext.
-
-                The key must be exactly 16 hex characters (8 bytes).
-                Do not use a key found for a different DBeaver version/provider.
+                Example:
+                  java DBeaverCredentialsDecrypt "C:\\path\\CDX_DB\\.dbeaver\\credentials-config.json" "credentials-decrypted.json"
                 """);
             System.exit(2);
         }
 
         Path input = Path.of(args[0]);
+        Path output = Path.of(args[1]);
+
         try {
-            byte[] all = Files.readAllBytes(input);
-            if (all.length < 16 || (all.length - 8) % 8 != 0) {
-                throw new IllegalArgumentException(
-                    "Taille incompatible avec le format candidat DES-CBC (IV 8 octets + blocs DES)."
-                );
-            }
+            byte[] encrypted = Files.readAllBytes(input);
 
-            byte[] key = HexFormat.of().parseHex(args[1]);
-            if (key.length != 8) {
-                throw new IllegalArgumentException("La clé DES doit faire exactement 8 octets (16 caractères hexadécimaux).");
-            }
-
-            byte[] iv = java.util.Arrays.copyOfRange(all, 0, 8);
-            byte[] ciphertext = java.util.Arrays.copyOfRange(all, 8, all.length);
-
-            Cipher cipher = Cipher.getInstance("DES/CBC/PKCS5Padding");
+            Cipher cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
             cipher.init(
                 Cipher.DECRYPT_MODE,
-                new SecretKeySpec(key, "DES"),
-                new IvParameterSpec(iv)
+                new SecretKeySpec(KEY, "AES"),
+                new IvParameterSpec(IV)
             );
 
-            byte[] clear = cipher.doFinal(ciphertext);
-            String text = new String(clear, java.nio.charset.StandardCharsets.UTF_8);
+            byte[] decrypted = cipher.doFinal(encrypted);
 
-            // Avoid silently printing binary/garbage when the assumed format is wrong.
-            String trimmed = text.stripLeading();
-            if (!(trimmed.startsWith("{") || trimmed.startsWith("["))) {
+            // The DBeaver reference implementation discards the first 16 bytes.
+            if (decrypted.length <= 16) {
+                throw new IllegalStateException("Le résultat déchiffré est trop court.");
+            }
+
+            byte[] jsonBytes = Arrays.copyOfRange(decrypted, 16, decrypted.length);
+            String json = new String(jsonBytes, StandardCharsets.UTF_8).stripLeading();
+
+            if (!json.startsWith("{")) {
                 throw new IllegalStateException(
-                    "Déchiffrement exécuté, mais le résultat ne ressemble pas à du JSON. " +
-                    "Le format, la clé ou le IV supposés ne correspondent probablement pas au fichier."
+                    "Le résultat ne commence pas par '{'. " +
+                    "Vérifie que le fichier est bien le credentials-config.json " +
+                    "standard du projet et qu'il n'est pas protégé par un mécanisme spécifique."
                 );
             }
 
-            // Credentials are secrets: print only locally, never redirect/share this output.
-            System.out.println(text);
+            Files.write(output, json.getBytes(StandardCharsets.UTF_8));
+            System.out.println("Déchiffrement terminé.");
+            System.out.println("Fichier créé : " + output.toAbsolutePath());
+            System.out.println("Le fichier contient des identifiants en clair. " +
+                               "Conserve-le localement et protège-le.");
         } catch (Exception e) {
-            System.err.println("Échec : " + e.getMessage());
-            System.err.println("Aucun fichier source n'a été modifié.");
+            System.err.println("Échec du déchiffrement : " + e.getMessage());
+            System.err.println("Le fichier source n'a pas été modifié.");
             System.exit(1);
         }
     }

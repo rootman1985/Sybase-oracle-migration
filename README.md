@@ -1,107 +1,92 @@
-# DBeaver credentials – Java local harness
+# DBeaver AES Java Toolkit
 
-## Important : lire avant utilisation
+## Objet
 
-Ce dossier contient une classe Java autonome qui implémente **un format candidat** :
-`[IV de 8 octets][chiffrement DES-CBC avec padding PKCS5]`.
+Cette classe Java déchiffre le format standard du fichier DBeaver
+`credentials-config.json` avec AES-128-CBC.
 
-Elle ne prétend **pas** être compatible automatiquement avec tous les fichiers
-`credentials-config.json`, ni avec tous les modes de sécurité de DBeaver 26.0.5.
+L'implémentation suit le mécanisme documenté dans le projet communautaire
+`Tatsh/dbeaver-creds` :
 
-La documentation DBeaver indique que le fichier de credentials du projet est
-chiffré avec DES dans le mécanisme standard, mais un mot de passe de projet ou
-un fournisseur de stockage sécurisé peut changer le mécanisme. La structure
-binaire/enveloppe exacte doit être vérifiée pour la version et le provider concernés.
+- AES-128-CBC
+- clé hexadécimale `babb4a9f774ab853c96c2d653dfe544a`
+- IV de 16 octets à zéro
+- suppression des 16 premiers octets du flux déchiffré
 
-**Correction importante :** ne pas utiliser la classe AES/IV 16 octets proposée
-précédemment. Cette hypothèse n'était pas vérifiée pour ton fichier.
-
-## Fichiers
-
-- `DBeaverCredentialsDecrypt.java` : code Java, sans bibliothèque tierce.
-- `README.md` : ce guide.
+La clé est publique dans les sources DBeaver. Ce mécanisme concerne le stockage
+standard du projet. Il ne contourne pas un mot de passe de projet ou un stockage
+spécifique Enterprise/OS si ceux-ci remplacent le mécanisme standard.
 
 ## Prérequis
 
-- JDK 17 ou plus récent (JDK 8 peut nécessiter de remplacer `Path.of` et `HexFormat`).
-- Accès autorisé au fichier `credentials-config.json`.
-- La clé DES exacte et le format d'enveloppe correspondant à l'installation DBeaver.
+- JDK 17 (la classe utilise `HexFormat` et `Path.of`).
+- Autorisation de consulter les identifiants concernés.
+- Le fichier `credentials-config.json` du projet importé.
 
-## Compilation
+Aucune dépendance externe n'est nécessaire.
 
-Ouvrir `cmd` dans le dossier contenant le `.java` :
+## Chemin du fichier dans le cas illustré
+
+La capture indique le projet :
+
+`C:\Users\j50326\AppData\Roaming\DBeaverData\workspace6\CDX_DB`
+
+Le fichier attendu est donc normalement :
+
+`C:\Users\j50326\AppData\Roaming\DBeaverData\workspace6\CDX_DB\.dbeaver\credentials-config.json`
+
+Vérifie le chemin réel avant l'exécution.
+
+## Compilation sous Windows
+
+Place `DBeaverCredentialsDecrypt.java` dans un dossier, ouvre CMD dans ce
+dossier, puis lance :
 
 ```cmd
-javac DBeaverCredentialsDecrypt.java
+"C:\tools\jdk-17.0.12\bin\javac.exe" DBeaverCredentialsDecrypt.java
 ```
+
+Cela doit créer `DBeaverCredentialsDecrypt.class`.
 
 ## Exécution
 
-Le programme attend le chemin du fichier et une clé DES hexadécimale de 8 octets :
-
 ```cmd
-java DBeaverCredentialsDecrypt "C:\chemin\.dbeaver\credentials-config.json" 0011223344556677
+"C:\tools\jdk-17.0.12\bin\java.exe" -cp . DBeaverCredentialsDecrypt "C:\Users\j50326\AppData\Roaming\DBeaverData\workspace6\CDX_DB\.dbeaver\credentials-config.json" "C:\Users\j50326\Downloads\credentials-decrypted.json"
 ```
 
-`0011223344556677` est uniquement une valeur d'exemple de format, **pas une clé DBeaver**.
-Ne l'utilise pas pour ton fichier.
+Le programme écrit le JSON déchiffré dans le fichier de sortie. Il n'affiche
+pas les mots de passe dans la console et ne modifie jamais le fichier source.
 
-Le programme suppose que les 8 premiers octets du fichier sont le IV et que
-le reste est le texte chiffré DES-CBC. Si la structure réelle est différente,
-le déchiffrement échouera ou produira un résultat non-JSON.
+## Résultat et correspondance des connexions
 
-## Où trouver le fichier importé
+Le JSON déchiffré contient les secrets et leurs identifiants internes.
+Pour retrouver les noms des connexions, il faut faire correspondre ces
+identifiants avec les entrées de `data-sources.json` du même dossier.
 
-D'après la capture fournie, le projet local est :
+Ce programme déchiffre le conteneur des credentials ; il ne génère pas encore
+un rapport consolidé des neuf connexions.
 
-```text
-%APPDATA%\DBeaverData\workspace6\CDX_DB\.dbeaver\credentials-config.json
-```
+## Si cela échoue
 
-Vérifie le chemin réel dans l'explorateur Windows. Travaille sur une copie.
+Un échec peut signifier que :
 
-## À propos des 9 connexions
+- le fichier n'est pas le `credentials-config.json` standard ;
+- le fichier est protégé par un mot de passe de projet ;
+- l'édition ou la configuration utilise un mécanisme de stockage différent ;
+- le fichier est incomplet ou endommagé.
 
-Les 6 connexions Sybase et les 3 connexions Oracle sont normalement référencées
-dans `data-sources.json`; les secrets correspondants se trouvent dans
-`credentials-config.json`. Le déchiffrement du conteneur ne suffit pas toujours
-à lui seul à associer chaque secret à un nom de connexion : il faut interpréter
-les références des deux fichiers.
-
-## Si le programme échoue
-
-Ne tente pas au hasard AES, DES, 3DES, CBC/ECB ou des clés trouvées sur Internet.
-Vérifie d'abord :
-
-1. L'édition DBeaver (Community, Lite, Enterprise, Ultimate).
-2. Si le projet a un mot de passe (File > Project Security).
-3. Le fournisseur configuré dans Window > Preferences > General > Security.
-4. Le code source exact de la version DBeaver correspondante et la structure
-   du fichier de credentials.
-
-Si un mot de passe de projet est utilisé, les secrets peuvent être dérivés de
-ce mot de passe. Si un master password / secure-storage provider est utilisé,
-les secrets peuvent dépendre du stockage local du système et ne pas être
-exportés dans le projet.
+Ne remplace pas les fichiers originaux. Travaille sur une copie et ne teste pas
+des clés ou des IV au hasard.
 
 ## Sécurité
 
-- N'envoie pas le fichier déchiffré par e-mail ou messagerie.
-- Ne colle pas les mots de passe dans un ticket ou un terminal partagé.
-- Supprime de façon sécurisée les copies temporaires après usage, selon les
-  règles de ton entreprise.
-- N'exécute ce programme que sur des identifiants que tu es autorisé à consulter.
+Le fichier de sortie contient des identifiants en clair. Garde-le sur ta machine,
+ne le partage pas et supprime-le lorsque tu as terminé, conformément aux règles
+de sécurité de ton entreprise.
 
 ## Références
 
-- DBeaver – Project security:
+- DBeaver Project Security:
   https://dbeaver.com/docs/dbeaver/Project-security/
-- DBeaver – Secure storage:
-  https://dbeaver.com/docs/dbeaver/Security/
-- DBeaver – Pre-configured database connections:
-  https://dbeaver.com/docs/dbeaver/Admin-Manage-Connections/
-- Outil communautaire de référence (implémentations C/PowerShell/Python):
+- Référence d'implémentation:
   https://github.com/Tatsh/dbeaver-creds
-
-Ces références documentent le stockage et les mécanismes disponibles. Elles ne
-garantissent pas que le format candidat de cette classe correspond à ton export.

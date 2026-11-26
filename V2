@@ -1,0 +1,60 @@
+DECLARE @NOM_TABLE VARCHAR(255)
+DECLARE @SQL       VARCHAR(4000)
+DECLARE @I         INT
+DECLARE @MAX_ID    INT
+
+-- Liste des tables
+CREATE TABLE #LISTE_TABLES (
+    ID INT IDENTITY,
+    NOM_TABLE VARCHAR(255)
+)
+
+-- Résultat des comptages
+CREATE TABLE #RESULT_COUNT (
+    NOM_TABLE VARCHAR(255),
+    NB_LIGNES NUMERIC(20,0)
+)
+
+-- Récupération des noms des tables
+INSERT INTO #LISTE_TABLES (NOM_TABLE)
+SELECT DISTINCT NAMESTABLE
+FROM ORO_DELETE_TT
+WHERE NAMESTABLE IS NOT NULL
+
+-- Initialisation
+SELECT @I = 1
+
+SELECT @MAX_ID = MAX(ID)
+FROM #LISTE_TABLES
+
+-- Parcours des tables
+WHILE @I <= @MAX_ID
+BEGIN
+
+    SELECT @NOM_TABLE = NOM_TABLE
+    FROM #LISTE_TABLES
+    WHERE ID = @I
+
+    -- Construction de la requête dynamique
+    SELECT @SQL =
+        'INSERT INTO #RESULT_COUNT (NOM_TABLE, NB_LIGNES)
+         SELECT ''' + @NOM_TABLE + ''', COUNT(*)
+         FROM ' + @NOM_TABLE
+
+    -- Exécution
+    EXEC (@SQL)
+
+    SELECT @I = @I + 1
+
+END
+
+-- Résultat final
+SELECT
+    NOM_TABLE,
+    NB_LIGNES
+FROM #RESULT_COUNT
+ORDER BY NOM_TABLE
+
+-- Nettoyage
+DROP TABLE #LISTE_TABLES
+DROP TABLE #RESULT_COUNT

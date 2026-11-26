@@ -1,39 +1,171 @@
 package fr.migration;
 
-import java.io.*;
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.FileInputStream;
+import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
-import java.util.*;
+import java.nio.charset.Charset;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
-public class CsvConfigLoader {
-    public List<TableConfig> loadTables(InputStream in) throws IOException {
-        if (in == null) throw new FileNotFoundException("tables.csv");
-        List<TableConfig> out = new ArrayList<>();
-        try (BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
-            r.readLine();
+public final class CsvConfigLoader {
+
+    private static final int LEGACY_FIELD_COUNT = 9;
+    private static final int FIELD_COUNT = 10;
+
+    private CsvConfigLoader() {
+    }
+
+    public static List<TableConfig> load() throws Exception {
+        String external = System.getProperty("migration.mapping");
+        InputStream in = (external != null && !external.trim().isEmpty())
+                ? new FileInputStream(external)
+                : CsvConfigLoader.class.getResourceAsStream("/column-mappings.csv");
+
+        if (in == null) {
+            throw new IllegalStateException("column-mappings.csv not found");
+        }
+
+        Map<String, List<ColumnMapping>> groups = new LinkedHashMap<>();
+
+        try (BufferedReader br = new BufferedReader(
+                new InputStreamReader(in, StandardCharsets.UTF_8))) {
+
             String line;
-            while ((line=r.readLine()) != null) {
-                if (line.isBlank() || line.trim().startsWith("#")) continue;
-                String[] x = split(line);
-                if (x.length < 6) throw new IllegalArgumentException("Ligne tables.csv invalide: "+line);
-                out.add(new TableConfig(x[0],x[1],x[2],x[3],blankToNull(x[4]),Boolean.parseBoolean(x[5])));
+            int lineNumber = 0;
+
+            while ((line = br.readLine()) != null) {
+                lineNumber++;
+                line = line.trim();
+
+                if (line.isEmpty() || line.startsWith("#")) {
+                    continue;
+                }
+
+                String[] f = line.split(",", -1);
+
+                // Accept legacy 9-column files; the new 10th column is optional encoding.
+                if (f.length != LEGACY_FIELD_COUNT && f.length != FIELD_COUNT) {
+                    throw new IllegalArgumentException(
+                            "Invalid CSV line " + lineNumber
+                                    + ": expected 9 (legacy) or 10 fields, got " + f.length
+                    );
+                }
+
+                String encoding = f.length == FIELD_COUNT ? clean(f[9]) : "";
+                ColumnMapping m = new ColumnMapping(
+                        clean(f[0]),
+                        clean(f[1]),
+                        clean(f[2]),
+                        clean(f[3]),
+                        clean(f[4]),
+                        clean(f[5]),
+                        clean(f[6]),
+                        clean(f[7]),
+                        clean(f[8]),
+                        encoding
+                );
+
+                validateMapping(m, lineNumber);
+
+                groups.computeIfAbsent(m.sourceKey(), k -> new ArrayList<>())
+                        .add(m);
             }
         }
-        return out;
+
+        List<TableConfig> result = new ArrayList<>();
+
+        for (List<ColumnMapping> mappings : groups.values()) {
+            ColumnMapping first = mappings.get(0);
+
+            for (ColumnMapping m : mappings) {
+                if (!m.targetSchema().equalsIgnoreCase(first.targetSchema())
+                        || !m.targetTable().equalsIgnoreCase(first.targetTable())) {
+                    throw new IllegalArgumentException(
+                            "A source table must map to one target table: "
+                                    + first.sourceKey()
+                    );
+                }
+            }
+
+            result.add(new TableConfig(
+                    first.sourceCatalog(),
+                    first.sourceSchema(),
+                    first.sourceTable(),
+                    first.targetSchema(),
+                    first.targetTable(),
+                    new ArrayList<ColumnMapping>(mappings)
+            ));
+        }
+
+        if (result.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "column-mappings.csv contains no migration mappings"
+            );
+        }
+
+        return result;
     }
-    public List<ColumnMapping> loadMappings(InputStream in) throws IOException {
-        if (in == null) return List.of();
-        List<ColumnMapping> out = new ArrayList<>();
-        try (BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
-            r.readLine();
-            String line;
-            while ((line=r.readLine()) != null) {
-                if (line.isBlank() || line.trim().startsWith("#")) continue;
-                String[] x=split(line);
-                if(x.length>=3) out.add(new ColumnMapping(x[0],x[1],x[2]));
+
+    private static void validateMapping(ColumnMapping m, int line) {
+        if (m.sourceCatalog().trim().isEmpty()
+                || m.sourceSchema().trim().isEmpty()
+                || m.sourceTable().trim().isEmpty()
+                || m.sourceColumn().trim().isEmpty()
+                || m.sourceType().trim().isEmpty()
+                || m.targetSchema().trim().isEmpty()
+                || m.targetTable().trim().isEmpty()
+                || m.targetColumn().trim().isEmpty()
+                || m.targetType().trim().isEmpty()) {
+
+            throw new IllegalArgumentException(
+                    "Empty field at CSV line " + line
+            );
+        }
+
+        validateIdentifier(m.sourceSchema(), "sourceSchema", line);
+        validateIdentifier(m.sourceTable(), "sourceTable", line);
+        validateIdentifier(m.sourceColumn(), "sourceColumn", line);
+        validateIdentifier(m.targetSchema(), "targetSchema", line);
+        validateIdentifier(m.targetTable(), "targetTable", line);
+        validateIdentifier(m.targetColumn(), "targetColumn", line);
+
+        if (m.hasEncoding()) {
+            String sourceType = TypeMapper.normalize(m.sourceType());
+            if (!(sourceType.equals("char") || sourceType.equals("varchar"))) {
+                throw new IllegalArgumentException("Encoding can only be set on text columns at CSV line " + line
+                        + ": " + m.sourceColumn() + " has source type " + m.sourceType());
+            }
+            if (!Charset.isSupported(m.encoding())) {
+                throw new IllegalArgumentException("Unsupported Java charset at CSV line " + line
+                        + ": " + m.encoding());
             }
         }
-        return out;
     }
-    private static String blankToNull(String s){ return s==null || s.isBlank()?null:s.trim(); }
-    private static String[] split(String s){ return s.split(",",-1); }
+
+    private static void validateIdentifier(
+            String value,
+            String field,
+            int line) {
+
+        if (!value.matches("[A-Za-z_][A-Za-z0-9_$#]*")) {
+            throw new IllegalArgumentException(
+                    "Invalid SQL identifier in " + field
+                            + " at CSV line " + line + ": " + value
+            );
+        }
+    }
+
+    private static String clean(String s) {
+        String v = s.trim();
+
+        if (v.startsWith("\"") && v.endsWith("\"") && v.length() >= 2) {
+            v = v.substring(1, v.length() - 1);
+        }
+
+        return v;
+    }
 }

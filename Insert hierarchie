@@ -1,0 +1,201 @@
+WITH ACTIVE_USERS AS (
+    SELECT
+        UPPER(USER_LOGIN) AS LOGIN_NORMALISE,
+        USER_LOGIN AS LOGIN_ACTIF,
+        FUNCTION_UUID AS UUID_ACTIF
+    FROM USERS_FUNCTION
+    WHERE END_DATE IS NULL
+),
+ACTIVE_COUNTS AS (
+    SELECT
+        LOGIN_NORMALISE,
+        COUNT(*) AS NB_ACTIFS
+    FROM ACTIVE_USERS
+    GROUP BY LOGIN_NORMALISE
+),
+MAX_DATES AS (
+    SELECT
+        UPPER(USER_LOGIN) AS LOGIN_NORMALISE,
+        MAX(END_DATE) AS MAX_END_DATE
+    FROM USERS_FUNCTION
+    WHERE END_DATE IS NOT NULL
+    GROUP BY UPPER(USER_LOGIN)
+),
+HISTORICAL_USERS AS (
+    SELECT
+        UPPER(UF.USER_LOGIN) AS LOGIN_NORMALISE,
+        UF.USER_LOGIN AS LOGIN_HISTORIQUE,
+        UF.FUNCTION_UUID AS UUID_HISTORIQUE,
+        UF.END_DATE
+    FROM USERS_FUNCTION UF
+    JOIN MAX_DATES MD
+        ON UPPER(UF.USER_LOGIN) = MD.LOGIN_NORMALISE
+       AND UF.END_DATE = MD.MAX_END_DATE
+)
+SELECT
+    A.LOGIN_NORMALISE,
+    A.LOGIN_ACTIF,
+    A.UUID_ACTIF,
+    H.LOGIN_HISTORIQUE,
+    H.UUID_HISTORIQUE,
+    H.END_DATE,
+    G.HIERARCHY_ID,
+    G.PARENT_UUID,
+    G.CHILD_KIND
+FROM ACTIVE_USERS A
+JOIN ACTIVE_COUNTS AC
+    ON AC.LOGIN_NORMALISE = A.LOGIN_NORMALISE
+   AND AC.NB_ACTIFS = 1
+JOIN HISTORICAL_USERS H
+    ON H.LOGIN_NORMALISE = A.LOGIN_NORMALISE
+JOIN USERS_GROUP_HIERARCHY G
+    ON G.CHILD_UUID = H.UUID_HISTORIQUE
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM USERS_GROUP_HIERARCHY G2
+    WHERE G2.CHILD_UUID = A.UUID_ACTIF
+)
+ORDER BY A.LOGIN_NORMALISE, G.HIERARCHY_ID;
+
+
+
+
+
+SET SERVEROUTPUT ON;
+
+DECLARE
+
+    V_NB_INSERTED NUMBER := 0;
+    V_NB_USERS    NUMBER := 0;
+
+BEGIN
+
+    SAVEPOINT AVANT_CONSOLIDATION;
+
+    FOR U IN (
+
+        WITH ACTIVE_USERS AS (
+            SELECT
+                USER_LOGIN,
+                FUNCTION_UUID,
+                UPPER(USER_LOGIN) AS LOGIN_NORMALISE,
+                COUNT(*) OVER (
+                    PARTITION BY UPPER(USER_LOGIN)
+                ) AS NB_ACTIFS
+            FROM USERS_FUNCTION
+            WHERE END_DATE IS NULL
+        ),
+
+        HISTORICAL_USERS AS (
+            SELECT
+                USER_LOGIN,
+                FUNCTION_UUID,
+                UPPER(USER_LOGIN) AS LOGIN_NORMALISE,
+                END_DATE,
+                ROW_NUMBER() OVER (
+                    PARTITION BY UPPER(USER_LOGIN)
+                    ORDER BY
+                        END_DATE DESC,
+                        FUNCTION_UUID ASC,
+                        ROWID ASC
+                ) AS RN
+            FROM USERS_FUNCTION
+            WHERE END_DATE IS NOT NULL
+        )
+
+        SELECT
+            A.USER_LOGIN AS LOGIN_ACTIF,
+            A.FUNCTION_UUID AS UUID_ACTIF,
+            H.USER_LOGIN AS LOGIN_HISTORIQUE,
+            H.FUNCTION_UUID AS UUID_HISTORIQUE,
+            H.END_DATE AS DATE_HISTORIQUE
+
+        FROM ACTIVE_USERS A
+
+        JOIN HISTORICAL_USERS H
+            ON H.LOGIN_NORMALISE = A.LOGIN_NORMALISE
+           AND H.RN = 1
+
+        WHERE A.NB_ACTIFS = 1
+
+          -- L'utilisateur actif ne possède aucune relation CHILD
+          AND NOT EXISTS (
+              SELECT 1
+              FROM USERS_GROUP_HIERARCHY G
+              WHERE G.CHILD_UUID = A.FUNCTION_UUID
+          )
+
+        ORDER BY A.LOGIN_NORMALISE
+
+    ) LOOP
+
+        -- Insertion des relations de l'ancien UUID
+        -- vers le nouvel UUID actif
+
+        INSERT INTO USERS_GROUP_HIERARCHY (
+            CHILD_UUID,
+            PARENT_UUID,
+            CHILD_KIND,
+            DATE_UPDATE,
+            WHO_UPDATED
+        )
+        SELECT DISTINCT
+            U.UUID_ACTIF,
+            G.PARENT_UUID,
+            G.CHILD_KIND,
+            G.DATE_UPDATE,
+            G.WHO_UPDATED
+
+        FROM USERS_GROUP_HIERARCHY G
+
+        WHERE G.CHILD_UUID = U.UUID_HISTORIQUE
+
+          -- Eviter les relations déjà existantes
+          AND NOT EXISTS (
+              SELECT 1
+              FROM USERS_GROUP_HIERARCHY G2
+              WHERE G2.CHILD_UUID = U.UUID_ACTIF
+                AND G2.PARENT_UUID = G.PARENT_UUID
+                AND (
+                    G2.CHILD_KIND = G.CHILD_KIND
+                    OR (
+                        G2.CHILD_KIND IS NULL
+                        AND G.CHILD_KIND IS NULL
+                    )
+                )
+          );
+
+        IF SQL%ROWCOUNT > 0 THEN
+
+            V_NB_USERS := V_NB_USERS + 1;
+            V_NB_INSERTED := V_NB_INSERTED + SQL%ROWCOUNT;
+
+            DBMS_OUTPUT.PUT_LINE(
+                'Login : ' || U.LOGIN_ACTIF ||
+                ' | Ancien UUID : ' || U.UUID_HISTORIQUE ||
+                ' | Nouveau UUID : ' || U.UUID_ACTIF ||
+                ' | Relations inserees : ' || SQL%ROWCOUNT
+            );
+
+        END IF;
+
+    END LOOP;
+
+    DBMS_OUTPUT.PUT_LINE('--------------------------------');
+    DBMS_OUTPUT.PUT_LINE('Nombre utilisateurs traites : ' || V_NB_USERS);
+    DBMS_OUTPUT.PUT_LINE('Nombre relations inserees : ' || V_NB_INSERTED);
+    DBMS_OUTPUT.PUT_LINE('--------------------------------');
+
+EXCEPTION
+    WHEN OTHERS THEN
+
+        ROLLBACK TO AVANT_CONSOLIDATION;
+
+        DBMS_OUTPUT.PUT_LINE('ERREUR : ' || SQLERRM);
+        DBMS_OUTPUT.PUT_LINE('Toutes les modifications du bloc ont ete annulees.');
+
+        RAISE;
+
+END;
+/
+

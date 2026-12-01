@@ -1,0 +1,65 @@
+UPDATE USERS_FUNCTION UF
+SET UF.END_DATE = SYSDATE
+WHERE UF.ROWID IN (
+    SELECT RID
+    FROM (
+        SELECT
+            UF2.ROWID AS RID,
+            ROW_NUMBER() OVER (
+                PARTITION BY UF2.USER_LOGIN
+                ORDER BY
+                    (
+                        SELECT COUNT(*)
+                        FROM USERS_GROUP_HIERARCHY UGH
+                        WHERE UGH.CHILD_UUID = UF2.FUNCTION_UUID
+                    ) ASC,
+                    UF2.FUNCTION_UUID
+            ) AS RN
+        FROM USERS_FUNCTION UF2
+        WHERE UF2.END_DATE IS NULL
+          AND UF2.USER_LOGIN IN (
+              SELECT USER_LOGIN
+              FROM USERS_FUNCTION
+              WHERE END_DATE IS NULL
+              GROUP BY USER_LOGIN
+              HAVING COUNT(*) > 1
+          )
+    )
+    WHERE RN = 1
+);
+
+
+
+
+--check
+
+SELECT *
+FROM (
+    SELECT
+        UF2.*,
+        (
+            SELECT COUNT(*)
+            FROM USERS_GROUP_HIERARCHY UGH
+            WHERE UGH.CHILD_UUID = UF2.FUNCTION_UUID
+        ) AS NB_LIGNES_HIERARCHY,
+        ROW_NUMBER() OVER (
+            PARTITION BY UF2.USER_LOGIN
+            ORDER BY
+                (
+                    SELECT COUNT(*)
+                    FROM USERS_GROUP_HIERARCHY UGH
+                    WHERE UGH.CHILD_UUID = UF2.FUNCTION_UUID
+                ) ASC,
+                UF2.FUNCTION_UUID
+        ) AS RN
+    FROM USERS_FUNCTION UF2
+    WHERE UF2.END_DATE IS NULL
+      AND UF2.USER_LOGIN IN (
+          SELECT USER_LOGIN
+          FROM USERS_FUNCTION
+          WHERE END_DATE IS NULL
+          GROUP BY USER_LOGIN
+          HAVING COUNT(*) > 1
+      )
+)
+WHERE RN = 1;
